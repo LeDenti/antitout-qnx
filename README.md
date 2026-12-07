@@ -57,19 +57,69 @@ memory, announced by a non-blocking pulse. Signing runs at low priority.
   with a zero `TimerTimeout`) before it judges lateness. Also: no second quarantine of a thread
   already at priority 1, and no `INTRUDER` record for a process already gone.
 
-## Build
+## Build and run on QNX 8.0
+
+Tested with: **QNX SDP 8.0** (QNX Everywhere, non-commercial licence), **qcc 12.2** targeting
+`gcc_ntox86_64`, CMake + Ninja, **liboqs 0.15.0** (minimal build: ML-DSA-65 and SLH-DSA-SHA2-128s),
+target **QNX 8.0 Quick Start image for QEMU, x86_64** (`com.qnx.qnx800.quickstart.qemu`), run with
+QEMU 11 under software emulation (TCG) on an Apple M5 Mac. An `aarch64` toolchain file is included
+(`cmake/qnx-aarch64.cmake`, e.g. Raspberry Pi 5) but was not run on hardware.
+
+**1. Build** (any Linux x86_64 host with QNX SDP 8.0 and its host tools; on Apple Silicon we used an
+Ubuntu 22.04 x86_64 container under Rosetta):
 
 ```bash
-# host (macOS / Linux): liboqs minimal build, then
-cmake -S . -B build-host -DOQS_PREFIX=/path/to/liboqs-install && cmake --build build-host
-./build-host/test_journal
-
-# QNX 8.0 (inside a Linux x86_64 host with QNX SDP 8.0 + host tools)
-scripts/construire-qnx.sh x86_64      # or aarch64 for Raspberry Pi 5
+git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs ../tiers/liboqs
+source ~/qnx800/qnxsdp-env.sh
+scripts/construire-qnx.sh x86_64      # builds liboqs, then the QNX processes into build-qnx-x86_64/
 ```
 
-On the target: `scripts/demarrer.sh`, then `cat /dev/boitenoire` and
-`bn_verify /data/antitout/journal.bn /data/antitout/cles`.
+The host build (macOS / Linux) runs the portable tests without QNX:
+
+```bash
+cmake -S . -B build-host -DOQS_PREFIX=/path/to/liboqs-install && cmake --build build-host
+./build-host/test_journal
+```
+
+**2. Start the target** (the Quick Start image as installed by the QNX Software Center):
+
+```bash
+IMG=~/qnx800/images/qemu/qemu/output
+qemu-system-x86_64 -snapshot -cpu max -smp 4 -m 4G -accel tcg,thread=multi \
+  -kernel $IMG/ifs.bin -drive file=$IMG/disk-qemu.vmdk,if=ide \
+  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n0 \
+  -device virtio-rng-pci -display none -serial mon:stdio
+```
+
+**3. Copy and run** (log in as the image's demo user `qnxuser`, then become root on the target):
+
+```bash
+tar -cf - -C build-qnx-x86_64 boitenoire doseur antitout intrus bn_keys bn_verify bn_soi bn_list test_journal \
+          -C ../scripts demarrer.sh scenarios.sh | ssh -p 2222 qnxuser@127.0.0.1 'mkdir -p ~/at && cd ~/at && tar xf -'
+# on the target, as root, in ~/at:
+./test_journal                 # 1027 checks on QNX
+ANTITOUT_HB_MS=300 ./demarrer.sh   # under TCG emulation; on hardware or KVM keep the 50 ms default
+./scenarios.sh                 # the six scenes of the video
+cat /dev/boitenoire            # live status from the resource manager
+./bn_verify /data/antitout/journal.bn /data/antitout/cles
+```
+
+## Where QNX is used (for reviewers)
+
+| File | QNX-specific code |
+|---|---|
+| `qnx/boitenoire.c` | resource manager `/dev/boitenoire` (`resmgr_attach`, l. 200), open handler that reads the caller's identity from the kernel (`iofunc_client_info_ext`, l. 79) and refuses foreign writers, `pulse_attach` handlers (l. 203-205), shared-memory ring (`shm_open`, l. 182) |
+| `qnx/doseur.c` | 1 kHz loop driven by a `timer_create` pulse (l. 113), named channel (`name_attach`, l. 106), non-blocking `MsgSendPulse` to the black box and to antiTOUT (l. 53, 58) |
+| `qnx/antitout.c` | thread scan through `/proc` + `devctl(DCMD_PROC_TIDSTATUS)` (l. 103, 133), demotion with `SchedSet` (l. 137), server identity with `ConnectServerInfo` (l. 211), dropped privileges with `procmgr_ability` (l. 228), pulse drain with `TimerTimeout` + `MsgReceivePulse` (l. 328-329) |
+| `qnx/soi.c`, `qnx/bn_qnx.h` | the "self" (binary identities), channel names, pulse codes and priorities shared by the processes |
+| `cmake/qnx-x86_64.cmake`, `scripts/construire-qnx.sh` | QNX 8.0 toolchain (`qcc`, `gcc_ntox86_64`, `QNX_TARGET` sysroot) and the cross build |
+
+## Built during the contest
+
+All code in this repository was written from 18 November 2026, inside the submission period, with an
+AI coding assistant (Claude Code) on the author's instructions. The idea of an "immune" controller in
+three layers (self, state, acts) comes from the author's earlier antiTOUT design for the XRP Ledger;
+no code was reused from it.
 
 ## Honest limits
 
